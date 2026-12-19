@@ -61,3 +61,5 @@ mc-ai-bot/
 ├── .env.example        # Environment variable template
 ├── .gitignore          # Ignores node_modules, .env, runtime state
 └── package.json
+## Acknowledgements
+- Developed collaboratively with AI coding assistance"DeepSeek".
