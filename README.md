@@ -1,3 +1,4 @@
+- Developed collaboratively with AI coding assistance"DeepSeek".
 # Minecraft AI Bot (Mineflayer + LLM)
 
 A lightweight, modular Minecraft bot built from scratch using **Node.js**, **Mineflayer**, and an **LLM layer** (local Ollama or cloud Groq). Designed to run efficiently on low-end hardware (e.g., 4GB RAM + CPU-only inference) with a strict **no-loops**, timeout-protected architecture.
