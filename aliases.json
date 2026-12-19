@@ -1,0 +1,51 @@
+{
+  "defaults": {
+    "collectCount": 10,
+    "collectTimeSec": 15,
+    "collectSafetyMaxSec": 120,
+    "collectSearchRadius": 12,
+    "mineCount": 1,
+    "mineMaxCount": 64,
+    "mineTimePerBlockSec": 8,
+    "mineSafetyMaxSec": 120,
+    "mineSearchRadius": 16
+  },
+  "blockAliases": {
+    "log": ["_log"],
+    "wood": ["_log"],
+    "planks": ["_planks"],
+    "iron": ["iron_ore", "deepslate_iron_ore"],
+    "coal": ["coal_ore", "deepslate_coal_ore"],
+    "copper": ["copper_ore", "deepslate_copper_ore"],
+    "gold": ["gold_ore", "deepslate_gold_ore"],
+    "redstone": ["redstone_ore", "deepslate_redstone_ore"],
+    "lapis": ["lapis_ore", "deepslate_lapis_ore"],
+    "diamond": ["diamond_ore", "deepslate_diamond_ore"],
+    "emerald": ["emerald_ore", "deepslate_emerald_ore"],
+    "stone": ["stone", "cobblestone", "deepslate", "andesite", "diorite", "granite"],
+    "dirt": ["dirt", "grass_block", "coarse_dirt", "podzol"],
+    "sand": ["sand", "red_sand"],
+    "gravel": ["gravel"],
+    "leaves": ["_leaves"],
+    "crafting_table": ["crafting_table"],
+    "chest": ["chest", "trapped_chest", "barrel"]
+  },
+  "itemAliases": {
+    "wood": ["_log"],
+    "log": ["_log"],
+    "logs": ["_log"],
+    "planks": ["_planks"],
+    "plank": ["_planks"],
+    "stick": ["stick"],
+    "sticks": ["stick"],
+    "crafting_table": ["crafting_table"],
+    "table": ["crafting_table"],
+    "pickaxe": ["_pickaxe"],
+    "axe": ["_axe"],
+    "shovel": ["_shovel"],
+    "sword": ["_sword"],
+        "grass": ["grass_block", "short_grass", "grass", "tall_grass"],
+    "grass_block": ["grass_block"],
+    "food": ["bread", "apple", "cooked_beef", "cooked_porkchop", "cooked_chicken", "baked_potato", "carrot"]
+  }
+}

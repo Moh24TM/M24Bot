@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Environment secrets (NEVER upload)
+.env
+.env.local
+.env.*.local
+
+# Runtime state & local data
+bot_state.json
+homes.json
+*.log
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
