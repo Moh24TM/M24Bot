@@ -1,8 +1,6 @@
 const { Movements, goals } = require('mineflayer-pathfinder')
-const { autoEquipBestArmor } = require('./armor')
 const { GoalFollow, GoalNear } = goals
 const { setState, clearState, loadState } = require('./stateStore')
-const { autoEquipTotem } = require('./totem')
 const { setHome, getHome, deleteHome, listHomes, normalizeName } = require('./homesStore')
 const { doCollect, doMine, doPlace, doCraft, findInventoryItem } = require('./mining')
 const {
@@ -13,12 +11,11 @@ const {
   doDanger,
   doProtect,
   doGuard,
+  doBotFight,
   eatBestFood
 } = require('./combat')
 
 const ACTION_TIMEOUT_MS = 12000
-
-let interrupted = false
 
 function stopMovement(bot) {
   try {
@@ -30,18 +27,27 @@ function stopMovement(bot) {
   } catch {}
 }
 
-function requestStop(bot) {
-  interrupted = true
+function startAction(bot) {
+  bot._actionGen = (bot._actionGen || 0) + 1
+  bot._interrupted = false
   stopMovement(bot)
-  clearState()
+  return bot._actionGen
 }
 
-function resetInterrupt() {
-  interrupted = false
+function requestStop(bot) {
+  bot._actionGen = (bot._actionGen || 0) + 1
+  bot._interrupted = true
+  stopMovement(bot)
+  clearState(bot.username)
 }
 
-function wasInterrupted() {
-  return interrupted
+function resetInterrupt(bot) {
+  bot._interrupted = false
+}
+
+function wasInterrupted(bot, gen) {
+  if (gen !== undefined) return gen !== bot._actionGen || !!bot._interrupted
+  return !!bot._interrupted
 }
 
 function setupActions(bot) {
@@ -129,11 +135,8 @@ function buildScanReport(bot) {
         const b = bot.blockAt(pos.offset(dx, dy, dz))
         if (!b) continue
         if (b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air') continue
-
         allCounts[b.name] = (allCounts[b.name] || 0) + 1
-        if (usefulRegex.test(b.name)) {
-          usefulCounts[b.name] = (usefulCounts[b.name] || 0) + 1
-        }
+        if (usefulRegex.test(b.name)) usefulCounts[b.name] = (usefulCounts[b.name] || 0) + 1
       }
     }
   }
@@ -149,32 +152,23 @@ function buildScanReport(bot) {
       : 'Blocks: none (chunk unloaded?)'
   }
 
-  return [
-    '--- SCAN ---',
-    playersLine,
-    mobsLine,
-    blocksLine
-  ]
+  return ['--- SCAN ---', playersLine, mobsLine, blocksLine]
 }
 
-async function executeAction(bot, res, senderName) {
+async function executeAction(bot, res, senderName, genOpt) {
   const { action, target, arg, arg2, arg3 } = res
-  const ctrl = { wasInterrupted, stopMovement }
 
   if (action === 'stop') {
-    stopMovement(bot)
-    clearState()
+    requestStop(bot)
     return res.reply || 'Stopped.'
   }
-    if (action === 'guard_area') {
-    return await doGuard(bot, arg, arg2, ctrl, senderName)
+
+  const gen = genOpt !== undefined ? genOpt : startAction(bot)
+  const ctrl = {
+    wasInterrupted: () => wasInterrupted(bot, gen),
+    stopMovement
   }
-    if (action === 'auto_totem') {
-    return await autoEquipTotem(bot)
-  }
-  if (action === 'auto_armor') {
-    return await autoEquipBestArmor(bot)
-  }
+
   if (action === 'follow') {
     const name = target || senderName
     const entity = getPlayerEntity(bot, name)
@@ -185,7 +179,7 @@ async function executeAction(bot, res, senderName) {
       mode: 'follow',
       targetPlayer: name,
       lastPos: { x: p.x, y: p.y, z: p.z }
-    })
+    }, bot.username)
 
     bot.pathfinder.setGoal(new GoalFollow(entity, 2), true)
     return `Following ${name}.`
@@ -201,7 +195,7 @@ async function executeAction(bot, res, senderName) {
       mode: 'goto',
       targetPlayer: name,
       lastPos: { x: pos.x, y: pos.y, z: pos.z }
-    })
+    }, bot.username)
 
     try {
       await withTimeout(
@@ -209,69 +203,30 @@ async function executeAction(bot, res, senderName) {
         ACTION_TIMEOUT_MS,
         () => stopMovement(bot)
       )
-      if (wasInterrupted()) return null
-      clearState()
+      if (wasInterrupted(bot, gen)) return null
+      clearState(bot.username)
       return `Reached ${name}.`
     } catch {
-      if (wasInterrupted()) return null
+      if (wasInterrupted(bot, gen)) return null
       stopMovement(bot)
-      clearState()
+      clearState(bot.username)
       return `Could not reach ${name}.`
     }
   }
 
-  // ================= 4B: الجمع والتعدين والصناعة =================
+  if (action === 'collect_items') return await doCollect(bot, arg, arg2, ctrl)
+  if (action === 'mine_block') return await doMine(bot, arg || target, arg2, arg3, ctrl)
+  if (action === 'place_block') return await doPlace(bot, arg || target)
+  if (action === 'craft_item') return await doCraft(bot, arg || target, arg2)
 
-  if (action === 'collect_items') {
-    return await doCollect(bot, arg, arg2, ctrl)
-  }
-
-  if (action === 'mine_block') {
-    const blockAlias = arg || target
-    const countArg = arg2
-    const timeArg = arg3
-    return await doMine(bot, blockAlias, countArg, timeArg, ctrl)
-  }
-
-  if (action === 'place_block') {
-    return await doPlace(bot, arg || target)
-  }
-
-  if (action === 'craft_item') {
-    return await doCraft(bot, arg || target, arg2)
-  }
-
-  // ================= 4C: الدفاع والبقاء =================
-
-  if (action === 'attack_mobs') {
-    return await doKillMobs(bot, arg, arg2, ctrl)
-  }
-
-  if (action === 'attack_target') {
-    return await doAttackPlayer(bot, target || arg, arg2, ctrl, senderName)
-  }
-
-  if (action === 'flee') {
-    return await doFlee(bot, arg, ctrl)
-  }
-
-  if (action === 'escape') {
-    return await doEscape(bot, ctrl)
-  }
-
-  if (action === 'danger_mode') {
-    return await doDanger(bot, arg, arg2, ctrl, senderName)
-  }
-
-  if (action === 'protect_owner') {
-    return await doProtect(bot, arg, arg2, ctrl, senderName)
-  }
-
-  if (action === 'eat_food') {
-    return await eatBestFood(bot)
-  }
-
-  // ================= المنازل =================
+  if (action === 'attack_mobs') return await doKillMobs(bot, arg, arg2, ctrl)
+  if (action === 'attack_target') return await doAttackPlayer(bot, target || arg, arg2, ctrl, senderName)
+  if (action === 'flee') return await doFlee(bot, arg, ctrl)
+  if (action === 'escape') return await doEscape(bot, ctrl)
+  if (action === 'danger_mode') return await doDanger(bot, arg, arg2, ctrl, senderName)
+  if (action === 'protect_owner') return await doProtect(bot, arg, arg2, ctrl, senderName)
+  if (action === 'guard_area') return await doGuard(bot, arg, arg2, ctrl, senderName)
+  if (action === 'eat_food') return await eatBestFood(bot)
 
   if (action === 'set_home') {
     const name = normalizeName(arg || 'home')
@@ -284,25 +239,19 @@ async function executeAction(bot, res, senderName) {
     const name = normalizeName(arg || 'home')
     const home = getHome(name)
     if (!home) return `Home '${name}' not found. Use !homes to see saved homes.`
-
     const { x, y, z } = home.pos
-    setState({
-      mode: 'goto',
-      targetPlayer: null,
-      lastPos: { x, y, z }
-    })
-
+    setState({ mode: 'goto', targetPlayer: null, lastPos: { x, y, z } }, bot.username)
     try {
       await withTimeout(
         bot.pathfinder.goto(new GoalNear(x, y, z, 2)),
         ACTION_TIMEOUT_MS,
         () => stopMovement(bot)
       )
-      if (wasInterrupted()) return null
-      clearState()
+      if (wasInterrupted(bot, gen)) return null
+      clearState(bot.username)
       return `Reached home '${name}'.`
     } catch {
-      if (wasInterrupted()) return null
+      if (wasInterrupted(bot, gen)) return null
       stopMovement(bot)
       return `Could not reach home '${name}'.`
     }
@@ -316,15 +265,11 @@ async function executeAction(bot, res, senderName) {
     return ok ? `Deleted home '${name}'.` : `Home '${name}' not found.`
   }
 
-  // ================= المخزون والمسح =================
-
   if (action === 'drop_item') {
     const item = findInventoryItem(bot, arg)
     if (!item) return `I don't have '${arg}'.`
-
     const requested = arg2 ? parseInt(arg2, 10) : 1
     const count = Math.max(1, Math.min(item.count, isNaN(requested) ? 1 : requested))
-
     try {
       await bot.toss(item.type, null, count)
       return `Dropped ${item.name} x${count}.`
@@ -403,8 +348,11 @@ async function executeAction(bot, res, senderName) {
 }
 
 function onBotDeath(bot) {
+  bot._actionGen = (bot._actionGen || 0) + 1
+  bot._interrupted = true
   stopMovement(bot)
-  const state = loadState()
+
+  const state = loadState(bot.username)
   if (state.mode === 'idle') return
 
   if (state.mode === 'follow' && state.targetPlayer) {
@@ -418,24 +366,26 @@ function onBotDeath(bot) {
     state.lastPos = { x: p.x, y: p.y, z: p.z }
   }
 
-  setState(state)
-  console.log(`[DEATH] Saved state: mode=${state.mode} target=${state.targetPlayer || '-'} lastPos=${state.lastPos ? `${Math.round(state.lastPos.x)},${Math.round(state.lastPos.y)},${Math.round(state.lastPos.z)}` : '-'}`)
+  setState(state, bot.username)
+  console.log(`[DEATH:${bot.username}] Saved state: mode=${state.mode} target=${state.targetPlayer || '-'}`)
 }
 
 async function resumeAfterDeath(bot) {
-  const state = loadState()
+  const state = loadState(bot.username)
   if (!state || state.mode === 'idle') return
 
   await bot.waitForTicks(30)
 
-  const fresh = loadState()
+  const fresh = loadState(bot.username)
   if (fresh.mode === 'idle') return
+
+  const gen = startAction(bot)
 
   if (fresh.mode === 'follow' && fresh.targetPlayer) {
     const entity = getPlayerEntity(bot, fresh.targetPlayer)
     if (entity) {
       bot.pathfinder.setGoal(new GoalFollow(entity, 2), true)
-      console.log(`[RESPAWN] Resumed following ${fresh.targetPlayer}`)
+      console.log(`[RESPAWN:${bot.username}] Resumed following ${fresh.targetPlayer}`)
       return
     }
 
@@ -447,16 +397,16 @@ async function resumeAfterDeath(bot) {
           15000,
           () => stopMovement(bot)
         )
-        console.log(`[RESPAWN] Returned to last known position (${Math.round(x)},${Math.round(y)},${Math.round(z)})`)
-
+        if (wasInterrupted(bot, gen)) return
+        console.log(`[RESPAWN:${bot.username}] Returned to last position`)
         const entity2 = getPlayerEntity(bot, fresh.targetPlayer)
-        if (entity2 && loadState().mode === 'follow') {
+        if (entity2 && loadState(bot.username).mode === 'follow') {
           bot.pathfinder.setGoal(new GoalFollow(entity2, 2), true)
-          console.log(`[RESPAWN] Re-attached follow to ${fresh.targetPlayer}`)
+          console.log(`[RESPAWN:${bot.username}] Re-attached follow to ${fresh.targetPlayer}`)
         }
       } catch {
         stopMovement(bot)
-        console.log('[RESPAWN] Return path timed out or blocked.')
+        console.log(`[RESPAWN:${bot.username}] Return path timed out.`)
       }
     }
   } else if (fresh.mode === 'goto' && fresh.lastPos) {
@@ -467,11 +417,12 @@ async function resumeAfterDeath(bot) {
         15000,
         () => stopMovement(bot)
       )
-      console.log(`[RESPAWN] Returned to goto target (${Math.round(x)},${Math.round(y)},${Math.round(z)})`)
-      clearState()
+      if (wasInterrupted(bot, gen)) return
+      console.log(`[RESPAWN:${bot.username}] Returned to goto target`)
+      clearState(bot.username)
     } catch {
       stopMovement(bot)
-      console.log('[RESPAWN] Could not return to goto target.')
+      console.log(`[RESPAWN:${bot.username}] Could not return to goto target.`)
     }
   }
 }
@@ -480,8 +431,10 @@ module.exports = {
   setupActions,
   executeAction,
   stopMovement,
+  startAction,
   requestStop,
   resetInterrupt,
+  wasInterrupted,
   onBotDeath,
   resumeAfterDeath
 }

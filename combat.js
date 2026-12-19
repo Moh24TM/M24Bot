@@ -3,6 +3,7 @@ const { goals } = require('mineflayer-pathfinder')
 const { GoalFollow, GoalNear } = goals
 const { autoEquipBestArmor } = require('./armor')
 const { autoEquipTotem, getOffhandItem, isTotem } = require('./totem')
+const { isManagedBot, areInDuel } = require('./botRegistry')
 
 const HOSTILE_MOBS = new Set([
   'zombie', 'skeleton', 'creeper', 'spider', 'enderman', 'witch', 'drowned', 'husk',
@@ -28,11 +29,24 @@ const FOOD_SCORE = [
 const COMBAT_EAT_HP_PERCENT = Number(process.env.COMBAT_EAT_HP_PERCENT || 35)
 const AUTO_EAT_COOLDOWN_MS = Number(process.env.AUTO_EAT_COOLDOWN_MS || 3000)
 
-let lastAttackAt = 0
-let lastWeaponName = ''
-let lastAutoEatAt = 0
-let isAutoEating = false
-let eatLockUntil = 0
+// === THROTTLING CONSTANTS ===
+const GEAR_CHECK_INTERVAL_MS = 1200
+const ARMOR_SCAN_INTERVAL_MS = 2500
+
+function getCombatState(bot) {
+  if (!bot._combatState) {
+    bot._combatState = {
+      lastAttackAt: 0,
+      lastWeaponName: '',
+      lastAutoEatAt: 0,
+      isAutoEating: false,
+      eatLockUntil: 0,
+      lastGearCheckAt: 0,
+      lastArmorScanAt: 0
+    }
+  }
+  return bot._combatState
+}
 
 function isOwner(name) {
   return OWNER_NAMES.includes(String(name || '').toLowerCase())
@@ -59,8 +73,8 @@ function getWeaponCooldownMs(name) {
 }
 
 async function equipBestWeapon(bot) {
-  // لا نبدل السلاح أثناء الأكل أو في نافذة القفل القصيرة بعده
-  if (isAutoEating || Date.now() < eatLockUntil) return null
+  const st = getCombatState(bot)
+  if (st.isAutoEating || Date.now() < st.eatLockUntil) return null
 
   const items = bot.inventory.items().filter(i =>
     i.name.endsWith('_sword') ||
@@ -92,7 +106,6 @@ function findBestFoodItem(bot, allowGoldenOnlyWhenFull = false) {
     const knownFood = bot.registry.foodsByName?.[it.name]
     const inScore = FOOD_SCORE.includes(it.name)
     if (!knownFood && !inScore) return false
-
     if (isFullHunger) {
       if (allowGoldenOnlyWhenFull) return isGolden(it.name)
       return false
@@ -105,9 +118,7 @@ function findBestFoodItem(bot, allowGoldenOnlyWhenFull = false) {
   candidates.sort((a, b) => {
     const ia = FOOD_SCORE.indexOf(a.name)
     const ib = FOOD_SCORE.indexOf(b.name)
-    const sa = ia === -1 ? 999 : ia
-    const sb = ib === -1 ? 999 : ib
-    return sa - sb
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib)
   })
 
   return candidates[0]
@@ -143,24 +154,24 @@ async function eatBestFood(bot) {
 }
 
 async function autoEatIfLow(bot, opts = {}) {
+  const st = getCombatState(bot)
   const threshold = opts.healthPercent ?? COMBAT_EAT_HP_PERCENT
   const hp = bot.health ?? 20
   const hpPercent = (hp / 20) * 100
 
   if (hpPercent > threshold) return false
-  if (isAutoEating) return true
+  if (st.isAutoEating) return true
 
   const now = Date.now()
-  if (now - lastAutoEatAt < AUTO_EAT_COOLDOWN_MS) return false
+  if (now - st.lastAutoEatAt < AUTO_EAT_COOLDOWN_MS) return false
 
   const food = findBestFoodItem(bot, true)
   if (!food) return false
 
-  isAutoEating = true
-  eatLockUntil = Date.now() + 3000
+  st.isAutoEating = true
+  st.eatLockUntil = Date.now() + 3000
 
   try {
-    // إيقاف الحركة لمنع إلغاء الأكل
     try {
       bot.pathfinder.setGoal(null)
       bot.clearControlStates()
@@ -175,15 +186,14 @@ async function autoEatIfLow(bot, opts = {}) {
       new Promise((_, reject) => setTimeout(() => reject(new Error('EAT_TIMEOUT')), 2200))
     ])
 
-    lastAutoEatAt = Date.now()
-    eatLockUntil = Date.now() + 150
+    st.lastAutoEatAt = Date.now()
+    st.eatLockUntil = Date.now() + 150
     return true
   } catch {
-    // إذا انقطع الأكل (ضرر/حركة) نمنحه تأخيراً بسيطاً ثم يعيد المحاولة في الدورة القادمة
-    eatLockUntil = Date.now() + 150
+    st.eatLockUntil = Date.now() + 150
     return false
   } finally {
-    isAutoEating = false
+    st.isAutoEating = false
   }
 }
 
@@ -221,6 +231,7 @@ function findNearestNonOwnerPlayer(bot, radius, ownerName, centerPos) {
   for (const [name, p] of Object.entries(bot.players)) {
     if (name === bot.username) continue
     if (isOwner(name) || (ownerName && name.toLowerCase() === ownerName.toLowerCase())) continue
+    if (isManagedBot(name)) continue
     if (!p.entity || !p.entity.isValid) continue
     const d = p.entity.position.distanceTo(pos)
     if (d <= radius && d < bestD) {
@@ -231,9 +242,15 @@ function findNearestNonOwnerPlayer(bot, radius, ownerName, centerPos) {
   return best
 }
 
-// صيانة مستمرة أثناء القتال: التوتيم + الدرع + الأكل التلقائي عند الصحة <= 35%
+// === THROTTLED GEAR MAINTENANCE ===
 async function maintainCombatGear(bot, opts = {}) {
-  if (isAutoEating) return
+  const st = getCombatState(bot)
+  const now = Date.now()
+
+  if (now - st.lastGearCheckAt < GEAR_CHECK_INTERVAL_MS) return
+  st.lastGearCheckAt = now
+
+  if (st.isAutoEating) return
 
   try {
     if (!isTotem(getOffhandItem(bot))) {
@@ -241,27 +258,24 @@ async function maintainCombatGear(bot, opts = {}) {
     }
   } catch {}
 
-  try {
-    await autoEquipBestArmor(bot, { silent: true })
-  } catch {}
+  if (now - st.lastArmorScanAt > ARMOR_SCAN_INTERVAL_MS) {
+    st.lastArmorScanAt = now
+    try {
+      await autoEquipBestArmor(bot, { silent: true })
+    } catch {}
+  }
 
-  if (isAutoEating) return
-
+  if (st.isAutoEating) return
   try {
     await autoEatIfLow(bot, opts)
   } catch {}
 }
 
 async function attackEntity(bot, target, opts) {
+  const st = getCombatState(bot)
   if (!target || !target.isValid) return false
 
-  await maintainCombatGear(bot, opts)
-
-  // أثناء الأكل أو القفل: لا نغير السلاح ولا نهاجم
-  if (isAutoEating || Date.now() < eatLockUntil) {
-    await bot.waitForTicks(2)
-    return false
-  }
+  if (st.isAutoEating || Date.now() < st.eatLockUntil) return false
 
   const dist = bot.entity.position.distanceTo(target.position)
 
@@ -269,44 +283,36 @@ async function attackEntity(bot, target, opts) {
     try {
       bot.pathfinder.setGoal(new GoalFollow(target, 1.5), true)
     } catch {}
-    await bot.waitForTicks(4)
     return false
   }
 
   const weapon = await equipBestWeapon(bot)
-  const cd = getWeaponCooldownMs(weapon ? weapon.name : lastWeaponName)
+  const cd = getWeaponCooldownMs(weapon ? weapon.name : st.lastWeaponName)
   const now = Date.now()
 
-  if (now - lastAttackAt < cd) {
-    await bot.waitForTicks(2)
-    return false
-  }
+  if (now - st.lastAttackAt < cd) return false
 
   try {
     const h = target.height || 1.8
     await bot.lookAt(target.position.offset(0, h * 0.8, 0), true)
     bot.attack(target)
-    lastAttackAt = Date.now()
-    lastWeaponName = weapon ? weapon.name : ''
+    st.lastAttackAt = Date.now()
+    st.lastWeaponName = weapon ? weapon.name : ''
     return true
   } catch {
     return false
   }
 }
 
-// ================= KILL MOBS =================
 async function doKillMobs(bot, countArg, timeArg, opts) {
+  const st = getCombatState(bot)
   await autoEquipBestArmor(bot, { silent: true })
   await autoEquipTotem(bot, { silent: true })
 
-  let count = countArg !== undefined && countArg !== null && countArg !== ''
-    ? parseInt(countArg, 10)
-    : 3
+  let count = countArg !== undefined && countArg !== null && countArg !== '' ? parseInt(countArg, 10) : 3
   if (isNaN(count)) count = 3
 
-  let timeSec = timeArg !== undefined && timeArg !== null && timeArg !== ''
-    ? parseInt(timeArg, 10)
-    : 12
+  let timeSec = timeArg !== undefined && timeArg !== null && timeArg !== '' ? parseInt(timeArg, 10) : 12
   if (isNaN(timeSec)) timeSec = 12
 
   const safetyCap = 60
@@ -323,7 +329,7 @@ async function doKillMobs(bot, countArg, timeArg, opts) {
 
     await maintainCombatGear(bot, { healthPercent: 35 })
 
-    if (isAutoEating || Date.now() < eatLockUntil) {
+    if (st.isAutoEating || Date.now() < st.eatLockUntil) {
       await bot.waitForTicks(3)
       continue
     }
@@ -333,7 +339,7 @@ async function doKillMobs(bot, countArg, timeArg, opts) {
 
     const hit = await attackEntity(bot, target, { healthPercent: 35 })
     if (hit) hits++
-    await bot.waitForTicks(2)
+    await bot.waitForTicks(3)
   }
 
   if (opts.wasInterrupted()) return { interrupted: true }
@@ -341,11 +347,12 @@ async function doKillMobs(bot, countArg, timeArg, opts) {
   return hits > 0 ? `Attacked mobs (${hits} hits).` : 'No hostile mobs nearby.'
 }
 
-// ================= ATTACK PLAYER =================
 async function doAttackPlayer(bot, playerName, timeArg, opts, senderName) {
+  const st = getCombatState(bot)
   const name = playerName || senderName
   if (!name) return 'Usage: !attack <player> [time]'
   if (isOwner(name)) return 'Cannot attack owner.'
+  if (isManagedBot(name)) return 'Cannot attack managed bot.'
 
   await autoEquipBestArmor(bot, { silent: true })
   await autoEquipTotem(bot, { silent: true })
@@ -361,7 +368,7 @@ async function doAttackPlayer(bot, playerName, timeArg, opts, senderName) {
     if (opts.wasInterrupted()) return { interrupted: true }
     await maintainCombatGear(bot, { healthPercent: 35 })
 
-    if (isAutoEating || Date.now() < eatLockUntil) {
+    if (st.isAutoEating || Date.now() < st.eatLockUntil) {
       await bot.waitForTicks(3)
       continue
     }
@@ -374,7 +381,7 @@ async function doAttackPlayer(bot, playerName, timeArg, opts, senderName) {
 
     const hit = await attackEntity(bot, target, { healthPercent: 35 })
     if (hit) hits++
-    await bot.waitForTicks(2)
+    await bot.waitForTicks(3)
   }
 
   if (opts.wasInterrupted()) return { interrupted: true }
@@ -382,7 +389,6 @@ async function doAttackPlayer(bot, playerName, timeArg, opts, senderName) {
   return hits > 0 ? `Attacked ${name} (${hits} hits).` : `Could not reach ${name}.`
 }
 
-// ================= FLEE =================
 async function doFlee(bot, timeArg, opts) {
   let timeSec = timeArg ? parseInt(timeArg, 10) : 7
   if (isNaN(timeSec)) timeSec = 7
@@ -395,13 +401,12 @@ async function doFlee(bot, timeArg, opts) {
 
   for (const e of Object.values(bot.entities)) {
     if (!e || !e.position || !e.isValid) continue
-
     if (e.name === 'player') {
-      if (e.username && isOwner(e.username)) continue
+      const pname = e.username || ''
+      if (pname && (isOwner(pname) || isManagedBot(pname))) continue
     } else if (!HOSTILE_MOBS.has(e.name)) {
       continue
     }
-
     const d = e.position.distanceTo(pos)
     if (d <= 14 && d < threatD) {
       threatD = d
@@ -449,7 +454,6 @@ async function doFlee(bot, timeArg, opts) {
   return 'Fled to safety.'
 }
 
-// ================= ESCAPE =================
 async function doEscape(bot, opts) {
   const t0 = Date.now()
   const limit = 6000
@@ -474,12 +478,10 @@ async function doEscape(bot, opts) {
   for (let i = 0; i < 3; i++) {
     if (opts.wasInterrupted()) return { interrupted: true }
     if (Date.now() - t0 > limit) break
-
     const head = bot.blockAt(bot.entity.position.offset(0, 2, 0))
     const above = bot.blockAt(bot.entity.position.offset(0, 3, 0))
     const target = (head && head.name !== 'air') ? head : (above && above.name !== 'air' ? above : null)
     if (!target) break
-
     try {
       if (!bot.canDigBlock(target)) break
       await bot.dig(target, true)
@@ -502,8 +504,8 @@ async function doEscape(bot, opts) {
   return 'Tried to escape.'
 }
 
-// ================= DANGER MODE (players only, except owner) =================
 async function doDanger(bot, timeArg, radiusArg, opts, ownerName) {
+  const st = getCombatState(bot)
   await autoEquipBestArmor(bot, { silent: true })
   await autoEquipTotem(bot, { silent: true })
 
@@ -523,21 +525,23 @@ async function doDanger(bot, timeArg, radiusArg, opts, ownerName) {
     if (opts.wasInterrupted()) return { interrupted: true }
     await maintainCombatGear(bot, { healthPercent: 35 })
 
-    if (isAutoEating || Date.now() < eatLockUntil) {
+    if (st.isAutoEating || Date.now() < st.eatLockUntil) {
       await bot.waitForTicks(3)
       continue
     }
 
     const target = findNearestNonOwnerPlayer(bot, radius, ownerName)
     if (!target) {
-      try { bot.pathfinder.setGoal(null) } catch {}
-      await bot.waitForTicks(6)
+      if (bot.pathfinder.goal) {
+        try { bot.pathfinder.setGoal(null) } catch {}
+      }
+      await bot.waitForTicks(5)
       continue
     }
 
     const hit = await attackEntity(bot, target, { healthPercent: 35 })
     if (hit) hits++
-    await bot.waitForTicks(2)
+    await bot.waitForTicks(3)
   }
 
   if (opts.wasInterrupted()) return { interrupted: true }
@@ -547,8 +551,8 @@ async function doDanger(bot, timeArg, radiusArg, opts, ownerName) {
     : 'Danger mode ended. No players engaged.'
 }
 
-// ================= PROTECT MODE =================
 async function doProtect(bot, timeArg, radiusArg, opts, ownerName) {
+  const st = getCombatState(bot)
   await autoEquipBestArmor(bot, { silent: true })
   await autoEquipTotem(bot, { silent: true })
 
@@ -568,7 +572,7 @@ async function doProtect(bot, timeArg, radiusArg, opts, ownerName) {
     if (opts.wasInterrupted()) return { interrupted: true }
     await maintainCombatGear(bot, { healthPercent: 35 })
 
-    if (isAutoEating || Date.now() < eatLockUntil) {
+    if (st.isAutoEating || Date.now() < st.eatLockUntil) {
       await bot.waitForTicks(3)
       continue
     }
@@ -599,13 +603,15 @@ async function doProtect(bot, timeArg, radiusArg, opts, ownerName) {
     if (target) {
       const hit = await attackEntity(bot, target, { healthPercent: 35 })
       if (hit) hits++
-      await bot.waitForTicks(2)
+      await bot.waitForTicks(3)
     } else {
       const dOwner = bot.entity.position.distanceTo(ownerEntity.position)
       if (dOwner > 3) {
         try { bot.pathfinder.setGoal(new GoalFollow(ownerEntity, 2), true) } catch {}
       } else {
-        try { bot.pathfinder.setGoal(null) } catch {}
+        if (bot.pathfinder.goal) {
+          try { bot.pathfinder.setGoal(null) } catch {}
+        }
       }
       await bot.waitForTicks(5)
     }
@@ -615,8 +621,9 @@ async function doProtect(bot, timeArg, radiusArg, opts, ownerName) {
   opts.stopMovement(bot)
   return `Protection ended (${Math.round((Date.now() - t0) / 1000)}s, attacks: ${hits}).`
 }
-// ================= GUARD AREA MODE =================
+
 async function doGuard(bot, timeArg, radiusArg, opts, ownerName) {
+  const st = getCombatState(bot)
   await autoEquipBestArmor(bot, { silent: true })
   await autoEquipTotem(bot, { silent: true })
 
@@ -637,15 +644,13 @@ async function doGuard(bot, timeArg, radiusArg, opts, ownerName) {
     if (opts.wasInterrupted()) return { interrupted: true }
     await maintainCombatGear(bot, { healthPercent: 35 })
 
-    if (isAutoEating || Date.now() < eatLockUntil) {
+    if (st.isAutoEating || Date.now() < st.eatLockUntil) {
       await bot.waitForTicks(3)
       continue
     }
 
-    // 1) لاعب غير مالك داخل نطاق الحماية حول مركز المنطقة
     let target = findNearestNonOwnerPlayer(bot, radius, ownerName, guardPos)
 
-    // 2) إذا لا يوجد لاعب، نفحص الموبات المعادية القريبة من المركز
     if (!target) {
       let bestMob = null
       let bestD = Infinity
@@ -664,13 +669,15 @@ async function doGuard(bot, timeArg, radiusArg, opts, ownerName) {
     if (target) {
       const hit = await attackEntity(bot, target, { healthPercent: 35 })
       if (hit) hits++
-      await bot.waitForTicks(2)
+      await bot.waitForTicks(3)
     } else {
       const dPos = bot.entity.position.distanceTo(guardPos)
       if (dPos > 3) {
         try { bot.pathfinder.setGoal(new GoalNear(guardPos.x, guardPos.y, guardPos.z, 2)) } catch {}
       } else {
-        try { bot.pathfinder.setGoal(null) } catch {}
+        if (bot.pathfinder.goal) {
+          try { bot.pathfinder.setGoal(null) } catch {}
+        }
       }
       await bot.waitForTicks(5)
     }
@@ -681,6 +688,43 @@ async function doGuard(bot, timeArg, radiusArg, opts, ownerName) {
   return `Guard ended (${Math.round((Date.now() - t0) / 1000)}s, attacks: ${hits}).`
 }
 
+async function doBotFight(bot, opponentName, opts) {
+  const st = getCombatState(bot)
+  await autoEquipBestArmor(bot, { silent: true })
+  await autoEquipTotem(bot, { silent: true })
+
+  let hits = 0
+
+  while (true) {
+    if (opts.wasInterrupted()) break
+    if (!areInDuel(bot.username, opponentName)) break
+
+    await maintainCombatGear(bot, { healthPercent: 35 })
+
+    if (st.isAutoEating || Date.now() < st.eatLockUntil) {
+      await bot.waitForTicks(3)
+      continue
+    }
+
+    const target = getPlayerEntityByName(bot, opponentName)
+    if (!target) {
+      if (bot.pathfinder.goal) {
+        try { bot.pathfinder.setGoal(null) } catch {}
+      }
+      await bot.waitForTicks(5)
+      continue
+    }
+
+    const hit = await attackEntity(bot, target, { healthPercent: 35 })
+    if (hit) hits++
+    await bot.waitForTicks(3)
+  }
+
+  if (opts.wasInterrupted()) return { interrupted: true, hits }
+  opts.stopMovement(bot)
+  return { interrupted: false, hits }
+}
+
 module.exports = {
   doKillMobs,
   doAttackPlayer,
@@ -689,6 +733,7 @@ module.exports = {
   doDanger,
   doProtect,
   doGuard,
+  doBotFight,
   eatBestFood,
   autoEatIfLow
 }

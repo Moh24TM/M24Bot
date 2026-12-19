@@ -36,5 +36,11 @@
   {"id":"wave","patterns":["wave","hello","hi","hey"],"action":"say","needsTarget":false,"reply":"Hello!","status":"active"},
   {"id":"thanks","patterns":["thanks","thank you","thx"],"action":"say","needsTarget":false,"reply":"You're welcome.","status":"active"},
   {"id":"dance","patterns":["dance","party"],"action":"dance","needsTarget":false,"reply":"Dancing!","status":"active"},
+    {"id":"spawn_bot","patterns":["^spawn (\\w+)$"],"action":"spawn_bot","needsTarget":false,"reply":"Spawning bot...","status":"active"},
+  {"id":"despawn_bot","patterns":["^despawn (\\w+)$"],"action":"despawn_bot","needsTarget":false,"reply":"Despawning bot...","status":"active"},
+  {"id":"list_bots","patterns":["bots","list bots","show bots"],"action":"list_bots","needsTarget":false,"reply":"Listing bots...","status":"active"},
+    {"id":"botfight","patterns":["^botfight (stop|\\w+)(?: (\\w+))?(?: (-?\\d+))?$"],"action":"bot_fight","needsTarget":false,"reply":"Duel command.","status":"active"},
+      {"id":"protect_all","patterns":["^protectall(?: (stop|-?\\d+))?(?: (-?\\d+))?$","^allprotect(?: (stop|-?\\d+))?(?: (-?\\d+))?$","^teamprotect(?: (stop|-?\\d+))?(?: (-?\\d+))?$"],"action":"protect_all","needsTarget":false,"reply":"All bots protecting owner.","status":"active"},
+  {"id":"stop_all","patterns":["stopall","stop all"],"action":"stop_all","needsTarget":false,"reply":"Stopping all bots.","status":"active"},
   {"id":"spin","patterns":["spin","turn around"],"action":"spin","needsTarget":false,"reply":"Spinning!","status":"active"}
 ]

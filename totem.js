@@ -1,9 +1,5 @@
-// totem.js — إدارة توتيم البقاء تلقائياً في اليد الثانية (Off-hand)
-
 const TOTEM_NAME = 'totem_of_undying'
 const OFFHAND_SLOT = 45
-
-let equipping = false
 
 function isTotem(item) {
   return !!item && item.name === TOTEM_NAME
@@ -19,9 +15,7 @@ function getOffhandItem(bot) {
 
 function findTotemInInventory(bot) {
   if (!bot || !bot.inventory) return null
-
-  const items = bot.inventory.items()
-  for (const item of items) {
+  for (const item of bot.inventory.items()) {
     if (!isTotem(item)) continue
     if (item.slot === OFFHAND_SLOT) continue
     return item
@@ -35,7 +29,7 @@ async function autoEquipTotem(bot, opts = {}) {
     return silent ? null : 'Bot inventory not ready.'
   }
 
-  if (equipping) return null
+  if (bot._equippingTotem) return null
 
   const currentOffhand = getOffhandItem(bot)
   if (isTotem(currentOffhand)) {
@@ -47,7 +41,7 @@ async function autoEquipTotem(bot, opts = {}) {
     return silent ? null : 'No totem_of_undying in inventory.'
   }
 
-  equipping = true
+  bot._equippingTotem = true
   try {
     await bot.equip(totem, 'off-hand')
     await bot.waitForTicks(2)
@@ -56,7 +50,7 @@ async function autoEquipTotem(bot, opts = {}) {
     if (!silent) return `Could not equip totem: ${err.message}`
     return null
   } finally {
-    equipping = false
+    bot._equippingTotem = false
   }
 }
 
