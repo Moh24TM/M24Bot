@@ -6,10 +6,18 @@ node_modules/
 .env.local
 .env.*.local
 
-# Runtime state & local data
+# Per-bot runtime state files (contain positions/paths specific to your server)
 bot_state.json
+bot_state_*.json
+bot_state_*.json.tmp
+*.tmp
+
+# Shared world data (also personal to your server)
 homes.json
+
+# Logs
 *.log
+npm-debug.log*
 
 # OS / Editor files
 .DS_Store
